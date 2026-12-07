@@ -1,0 +1,11 @@
+# Trim the podman build-context upload (the Containerfile has no COPY; files
+# arrive via the bind mount at runtime). testdata is required by fixtures, so
+# re-include it below node_modules.
+.git
+dist
+coverage
+docs
+**/node_modules
+!**/testdata/**/node_modules
+*.log
+

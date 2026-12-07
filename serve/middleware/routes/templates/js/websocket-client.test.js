@@ -3,6 +3,12 @@ import sinon from 'sinon';
 import { MockWebSocket, installWebSocketMock } from '../../testdata/frontend/helpers/websocket-mock.js';
 import { CEMReloadClient } from './websocket-client.js';
 
+// waitUntil's default 1000ms budget races the loaded CI containers (a
+// flaked "sends data when connected" run timed out on Firefox). Mocha's test
+// timeout is 5000ms, so give predicates a 3000ms budget instead.
+const waitUntilEvent = (predicate, message) =>
+  waitUntil(predicate, message, { timeout: 3000 });
+
 describe('CEMReloadClient', () => {
   let cleanup;
 
@@ -34,7 +40,7 @@ describe('CEMReloadClient', () => {
       await client.init();
 
       expect(globalThis.fetch.calledWith('/__cem/logs')).to.be.true;
-      await waitUntil(() => onLogs.called);
+      await waitUntilEvent(() => onLogs.called);
       expect(onLogs.calledWith(logs)).to.be.true;
 
       client.destroy();
@@ -46,7 +52,7 @@ describe('CEMReloadClient', () => {
       const client = new CEMReloadClient();
       await client.init();
 
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       expect(ws.url).to.include('ws://');
@@ -63,7 +69,7 @@ describe('CEMReloadClient', () => {
       const client = new CEMReloadClient({ protocol: 'https:' });
       await client.init();
 
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       expect(ws.url).to.include('wss://');
@@ -82,12 +88,12 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
 
-      await waitUntil(() => onOpen.called);
+      await waitUntilEvent(() => onOpen.called);
       expect(onOpen.calledOnce).to.be.true;
 
       client.destroy();
@@ -102,13 +108,13 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
       ws.simulateClose();
 
-      await waitUntil(() => onClose.called);
+      await waitUntilEvent(() => onClose.called);
       expect(onClose.calledOnce).to.be.true;
 
       client.destroy();
@@ -123,12 +129,12 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateError({ message: 'Connection failed' });
 
-      await waitUntil(() => onError.called);
+      await waitUntilEvent(() => onError.called);
       expect(onError.calledOnce).to.be.true;
 
       client.destroy();
@@ -145,7 +151,7 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
@@ -154,7 +160,7 @@ describe('CEMReloadClient', () => {
         reason: 'File changed'
       });
 
-      await waitUntil(() => onReload.called);
+      await waitUntilEvent(() => onReload.called);
       expect(onReload.calledOnce).to.be.true;
       expect(onReload.firstCall.args[0]).to.deep.include({
         type: 'reload',
@@ -173,13 +179,13 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
       ws.simulateMessage({ type: 'shutdown' });
 
-      await waitUntil(() => onShutdown.called);
+      await waitUntilEvent(() => onShutdown.called);
       expect(onShutdown.calledOnce).to.be.true;
 
       client.destroy();
@@ -199,13 +205,13 @@ describe('CEMReloadClient', () => {
       // Reset spy to track only WebSocket messages
       onLogs.resetHistory();
 
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
 
       // Wait for connection to be fully established
-      await waitUntil(() => onOpen.called);
+      await waitUntilEvent(() => onOpen.called);
 
       const logs = [
         { timestamp: Date.now(), message: 'New log entry' }
@@ -215,7 +221,7 @@ describe('CEMReloadClient', () => {
         logs: logs
       });
 
-      await waitUntil(() => onLogs.called);
+      await waitUntilEvent(() => onLogs.called);
       expect(onLogs.calledWith(logs)).to.be.true;
 
       client.destroy();
@@ -230,7 +236,7 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
@@ -240,7 +246,7 @@ describe('CEMReloadClient', () => {
         stack: 'Error: ...'
       });
 
-      await waitUntil(() => onError.called);
+      await waitUntilEvent(() => onError.called);
       expect(onError.firstCall.args[0]).to.deep.include({
         type: 'error',
         message: 'Transform failed'
@@ -261,14 +267,14 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws1 = MockWebSocket.instances[0];
       ws1.simulateOpen();
       ws1.simulateClose();
 
       // Should trigger reconnection
-      await waitUntil(() => onReconnecting.called);
+      await waitUntilEvent(() => onReconnecting.called);
       expect(onReconnecting.calledOnce).to.be.true;
       expect(onReconnecting.firstCall.args[0]).to.have.property('attempt', 1);
       expect(onReconnecting.firstCall.args[0]).to.have.property('delay');
@@ -333,7 +339,7 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       // Simulate disconnect and reconnect cycle
       let ws = MockWebSocket.instances[0];
@@ -344,7 +350,7 @@ describe('CEMReloadClient', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
 
       // New WebSocket should be created
-      await waitUntil(() => MockWebSocket.instances.length > 1);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 1);
       ws = MockWebSocket.instances[1];
       ws.simulateOpen();
 
@@ -361,7 +367,7 @@ describe('CEMReloadClient', () => {
       const client = new CEMReloadClient();
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws1 = MockWebSocket.instances[0];
       ws1.simulateOpen();
@@ -371,7 +377,7 @@ describe('CEMReloadClient', () => {
       const initialLength = MockWebSocket.instances.length;
       client.retry();
 
-      await waitUntil(() => MockWebSocket.instances.length > initialLength);
+      await waitUntilEvent(() => MockWebSocket.instances.length > initialLength);
 
       client.destroy();
     });
@@ -387,13 +393,13 @@ describe('CEMReloadClient', () => {
       });
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();
 
       // Wait for connection to be fully established
-      await waitUntil(() => onOpen.called);
+      await waitUntilEvent(() => onOpen.called);
 
       client.send('test message');
 
@@ -408,7 +414,7 @@ describe('CEMReloadClient', () => {
       const client = new CEMReloadClient();
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       // Don't open connection
@@ -428,7 +434,7 @@ describe('CEMReloadClient', () => {
       const client = new CEMReloadClient();
 
       await client.init();
-      await waitUntil(() => MockWebSocket.instances.length > 0);
+      await waitUntilEvent(() => MockWebSocket.instances.length > 0);
 
       const ws = MockWebSocket.instances[0];
       ws.simulateOpen();

@@ -158,70 +158,65 @@ test-e2e: .generate.stamp
 	gotestsum --rerun-fails --rerun-fails-max-failures=3 --packages=./cmd/ -- -race $(RACE_LDFLAGS) -tags=e2e
 
 test-frontend: serve/node_modules/.package-lock.json dist/cem
-	@set -e; \
-	PIDFILE=$$(mktemp); \
-	LOGFILE=$$(mktemp); \
-	cleanup() { \
-		if [ -f "$$PIDFILE" ] && [ -s "$$PIDFILE" ]; then \
-			PID=$$(cat "$$PIDFILE"); \
-			if [ -n "$$PID" ] && kill -0 "$$PID" 2>/dev/null; then \
-				if ps -p "$$PID" -o comm= 2>/dev/null | grep -q '^cem$$'; then \
-					echo "Stopping cem serve (PID $$PID)..."; \
-					kill "$$PID" 2>/dev/null || true; \
-					sleep 0.5; \
-					kill -0 "$$PID" 2>/dev/null && kill -9 "$$PID" 2>/dev/null || true; \
-				fi; \
-			fi; \
-		fi; \
-		rm -f "$$PIDFILE" "$$LOGFILE"; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	echo "Starting cem serve on dynamic port for tests..."; \
-	(cd serve/testdata/demo-routing && exec ../../../dist/cem serve --port 0) > "$$LOGFILE" 2>&1 & \
-	echo $$! > "$$PIDFILE"; \
-	echo "Waiting for server to be ready..."; \
-	PID=$$(cat "$$PIDFILE"); \
-	TIMEOUT=30; \
-	ELAPSED=0; \
-	PORT=""; \
-	while [ $$ELAPSED -lt $$TIMEOUT ]; do \
-		if ! kill -0 "$$PID" 2>/dev/null; then \
-			echo "ERROR: cem serve process (PID $$PID) exited prematurely"; \
-			echo "Server log:"; \
-			cat "$$LOGFILE"; \
-			exit 1; \
-		fi; \
-		if [ -z "$$PORT" ]; then \
-			if command -v ss >/dev/null 2>&1; then \
-				PORT=$$(ss -tlnp 2>/dev/null | awk "/pid=$$PID/"' {match($$4, /:([0-9]+)$$/, a); if (a[1]) print a[1]}' | head -1); \
-			elif command -v lsof >/dev/null 2>&1; then \
-				PORT=$$(lsof -iTCP -sTCP:LISTEN -nP -a -p "$$PID" 2>/dev/null | awk 'NR>1 {match($$9, /:([0-9]+)$$/, a); if (a[1]) print a[1]}' | head -1); \
-			fi; \
-		fi; \
-		if [ -n "$$PORT" ] && \
-		   curl -sf "http://localhost:$$PORT/__cem/api/health" >/dev/null 2>&1; then \
-			echo "Server is ready on port $$PORT."; \
-			break; \
-		fi; \
-		sleep 1; \
-		ELAPSED=$$((ELAPSED + 1)); \
-	done; \
-	if [ $$ELAPSED -ge $$TIMEOUT ]; then \
-		echo "ERROR: Server failed to start within $${TIMEOUT}s"; \
-		echo "Server log:"; \
-		cat "$$LOGFILE"; \
+	@./scripts/test-frontend.sh "npm test" || { \
+		echo "note: visual regression goldens are container-generated; if only visual tests failed, regenerate with make test-frontend-update-docker"; \
 		exit 1; \
-	fi; \
-	echo "Running frontend tests..."; \
-	cd serve && CEM_TEST_PORT=$$PORT npm test; \
-	TEST_EXIT=$$?; \
-	exit $$TEST_EXIT
+	}
 
 test-frontend-watch: serve/node_modules/.package-lock.json
 	cd serve && npm run test:watch
 
-test-frontend-update: serve/node_modules/.package-lock.json
-	cd serve && npm run test:update
+test-frontend-update: serve/node_modules/.package-lock.json dist/cem
+	./scripts/test-frontend.sh "npm run test:update"
+
+# Containerized frontend tests: identical rendering environment to CI (pinned
+# Chromium build + font packages), so visual goldens regenerate deterministically.
+# The container tag must track the playwright version in serve/package-lock.json
+# (recursively expanded so `node` only runs for docker targets).
+#
+# Everything platform-specific is built/installed INSIDE the container:
+# - the cem binary needs cgo (tree-sitter), so it can't be cross-compiled
+#   from e.g. macOS; GOTOOLCHAIN is pinned in Containerfile.test-frontend
+# - npm installs platform-specific optional deps (e.g. @rollup/rollup-linux-*),
+#   so the host node_modules can't be reused; a named volume caches the
+#   container install, keyed by the lockfiles
+# - GOMODCACHE/GOCACHE live in a named volume so repeat runs skip downloads
+PLAYWRIGHT_VERSION = $(shell node -p "require('./serve/package-lock.json').packages['node_modules/playwright'].version")
+CONTAINER_ENGINE ?= podman
+# Distinct from the mcr base-image tag: tagging the built image with the
+# FROM tag would shadow the pristine base locally.
+CONTAINER_IMG = cem-test-frontend:v$(PLAYWRIGHT_VERSION)
+FE_DEPS_TAG = $(shell cat serve/package-lock.json serve/elements/package-lock.json | cksum | cut -d' ' -f1)
+
+# Shared container invocation: install deps + build the Linux binary, then run
+# the given test command via the shared server-lifecycle script.
+# Usage: $(call run_frontend_container,"npm test")
+define run_frontend_container
+	$(CONTAINER_ENGINE) build -f Containerfile.test-frontend -t $(CONTAINER_IMG) .
+	$(CONTAINER_ENGINE) run --rm \
+		-v "$(CURDIR):/work:Z" -w /work \
+		-v cem-frontend-gocache:/cache \
+		-v cem-frontend-deps-$(FE_DEPS_TAG):/work/serve/node_modules \
+		-v cem-frontend-deps-elements-$(FE_DEPS_TAG):/work/serve/elements/node_modules \
+		-e GOMODCACHE=/cache/gomod -e GOCACHE=/cache/gobuild \
+		-e CEM_BIN=dist/test-frontend/cem \
+		$(CONTAINER_IMG) \
+		bash -c 'set -eu; \
+			if [ ! -f serve/node_modules/.package-lock.json ] || [ ! -f serve/elements/node_modules/.package-lock.json ]; then \
+				(cd serve/elements && npm ci) && (cd serve && npm ci); \
+			fi; \
+			go generate ./...; \
+			go build -o dist/test-frontend/cem .; \
+			exec ./scripts/test-frontend.sh "$(1)"'
+endef
+
+.PHONY: test-frontend-docker test-frontend-update-docker
+
+test-frontend-docker:
+	$(call run_frontend_container,npm test)
+
+test-frontend-update-docker:
+	$(call run_frontend_container,npm run test:update)
 
 test: test-unit test-e2e test-frontend
 

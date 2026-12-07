@@ -57,6 +57,21 @@ export default {
   // Proxy /__cem/ routes to real cem serve instance
   middleware: [
     async (ctx, next) => {
+      // rendering=chromeless iframes would otherwise request the WTR test
+      // page itself (session URL is `/`), booting a second test client in
+      // the iframe that trips "page was reloaded" detection. Chromeless
+      // pages have no chrome, so serve a blank page instead. Scoped to test
+      // pages only: /__cem/ chromeless routes belong to the cem serve proxy.
+      if (ctx.URL.searchParams.get('rendering') === 'chromeless' && !ctx.url.startsWith('/__cem/')) {
+        ctx.status = 200;
+        ctx.type = 'html';
+        ctx.body =
+          '<!DOCTYPE html><html><head><title>chromeless</title></head><body></body></html>';
+        return;
+      }
+      await next();
+    },
+    async (ctx, next) => {
       if (ctx.url.startsWith('/__cem/')) {
         // Proxy to real cem serve instance
         const proxyUrl = `http://localhost:${cemPort}${ctx.url}`;
