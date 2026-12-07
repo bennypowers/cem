@@ -56,36 +56,23 @@ jobs:
 
   test-frontend:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-        env:
-          GOTOOLCHAIN: auto
-          GOEXPERIMENT: jsonv2
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Install Go dependencies
-        run: go get .
-      - name: Build cem binary
-        run: make build
-      - name: Install frontend dependencies
-        run: cd serve && npm ci
-      - name: Cache Playwright browsers
-        uses: actions/cache@v5
-        id: playwright-cache
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('serve/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-playwright-
-      - name: Install Playwright browsers
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: cd serve && npx playwright install --with-deps
-      - name: Install Playwright system dependencies
-        run: cd serve && npx playwright install-deps
+      - name: Verify Playwright version matches container
+        run: |
+          locked=$(node -p "require('./serve/package-lock.json').packages['node_modules/playwright'].version")
+          containerfile=$(grep -oE 'playwright:v[0-9.]+' Containerfile.test-frontend | head -1 | sed 's/playwright:v//')
+          workflow="1.65.2"
+          if [ "$locked" != "$containerfile" ] || [ "$locked" != "$workflow" ]; then
+            echo "::error::Playwright versions out of sync: lockfile=$locked Containerfile=$containerfile workflow=$workflow. Update the tag in .github/workflows/test.yml and the FROM line in Containerfile.test-frontend."
+            exit 1
+          fi
+      # Builds the cem binary (cgo/tree-sitter) and npm deps inside
+      # mcr.microsoft.com/playwright:v1.65.2-noble via podman (preinstalled on
+      # runners): pinned Chromium build + font packages make the visual
+      # regression goldens reproducible.
       - name: Run frontend tests
-        run: make test-frontend
+        run: make test-frontend-docker
