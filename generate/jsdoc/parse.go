@@ -76,6 +76,7 @@ type methodInfo struct {
 
 func parseForClass(source string, queryManager *Q.QueryManager) (*classInfo, error) {
 	info := classInfo{}
+	source = expandSingleLineJsdoc(source)
 	code := []byte(source)
 	matcher, err := Q.NewQueryMatcher(queryManager, "jsdoc", "jsdoc")
 	if err != nil {
@@ -147,7 +148,7 @@ func parseForClass(source string, queryManager *Q.QueryManager) (*classInfo, err
 }
 
 func parseForProperty(code string, queryManager *Q.QueryManager) (*propertyInfo, error) {
-	barr := []byte(code)
+	barr := []byte(expandSingleLineJsdoc(code))
 	parser := jsdoclang.BorrowParser()
 	defer jsdoclang.ReturnParser(parser)
 	tree := parser.Parse(barr, nil)
@@ -212,7 +213,7 @@ func parseForProperty(code string, queryManager *Q.QueryManager) (*propertyInfo,
 }
 
 func parseForCSSProperty(code string, queryManager *Q.QueryManager) (*cssPropertyInfo, error) {
-	barr := []byte(code)
+	barr := []byte(expandSingleLineJsdoc(code))
 	parser := jsdoclang.BorrowParser()
 	defer jsdoclang.ReturnParser(parser)
 	tree := parser.Parse(barr, nil)
@@ -272,6 +273,7 @@ func parseForCSSProperty(code string, queryManager *Q.QueryManager) (*cssPropert
 
 func parseForMethod(source string, queryManager *Q.QueryManager) (*methodInfo, error) {
 	info := methodInfo{}
+	source = expandSingleLineJsdoc(source)
 	code := []byte(source)
 	parser := jsdoclang.BorrowParser()
 	defer jsdoclang.ReturnParser(parser)

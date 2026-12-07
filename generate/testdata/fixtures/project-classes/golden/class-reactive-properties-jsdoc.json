@@ -72,7 +72,7 @@
             {
               "name": "typejsdoc",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "kind": "field",
               "attribute": "typejsdoc"
@@ -155,7 +155,7 @@
             {
               "name": "typejsdoc",
               "type": {
-                "text": "string"
+                "text": "number"
               },
               "fieldName": "typejsdoc"
             },

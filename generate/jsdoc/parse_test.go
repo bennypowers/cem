@@ -826,6 +826,37 @@ func TestParseForProperty(t *testing.T) {
 			},
 		},
 		{
+			// #478: single-line JSDoc with only a tag used to fail to parse
+			name: "one-line `@internal` tag only",
+			source: `/** @internal */`,
+			check: func(t *testing.T, info *propertyInfo) {
+				assert.True(t, info.Ignore)
+				assert.Equal(t, "", info.Description)
+			},
+		},
+		{
+			// #478: tag after a description on a single line used to be
+			// swallowed into the description as plain text
+			name: "one-line `@internal` tag after description",
+			source: `/** Described. @internal */`,
+			check: func(t *testing.T, info *propertyInfo) {
+				assert.True(t, info.Ignore)
+				assert.Equal(t, "Described.", info.Description)
+			},
+		},
+		{
+			// A tag immediately followed by a period is rejected by
+			// expandSingleLineJsdoc's prose heuristic and stays inline;
+			// the grammar parses that form as-is, so the result must match
+			// the multi-line equivalent.
+			name: "one-line `@internal` tag followed by period",
+			source: `/** @internal. Deprecated. */`,
+			check: func(t *testing.T, info *propertyInfo) {
+				assert.True(t, info.Ignore)
+				assert.Equal(t, "", info.Description)
+			},
+		},
+		{
 			name: "summary tag",
 			source: `/**
  * Full description here.
