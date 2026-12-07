@@ -174,6 +174,9 @@ func TestHasIgnoreTag(t *testing.T) {
 		{name: "no ignore tag", input: "/**\n * A thing\n */", want: false},
 		{name: "`@ignore` tag", input: "/**\n * @ignore\n */", want: true},
 		{name: "`@internal` tag", input: "/**\n * @internal\n */", want: true},
+		{name: "one-line `@ignore` tag", input: "/** @ignore */", want: true},
+		{name: "one-line `@internal` tag", input: "/** @internal */", want: true},
+		{name: "one-line `@internal` tag after description", input: "/** Described. @internal */", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

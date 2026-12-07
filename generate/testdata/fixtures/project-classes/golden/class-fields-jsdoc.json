@@ -27,7 +27,7 @@
             {
               "name": "type",
               "type": {
-                "text": "string"
+                "text": "Foo"
               },
               "kind": "field"
             },
