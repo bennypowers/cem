@@ -1,0 +1,40 @@
+# Containerized frontend test environment (podman build).
+#
+# The image tag MUST track the playwright version pinned in
+# serve/package-lock.json: `make test-frontend-docker` derives it
+# automatically, and CI pins the same image in .github/workflows/test.yml
+# (guarded by a version-check step that also verifies this FROM tag).
+# Chromium build + font packages come from this image, which is what makes
+# visual regression goldens reproducible.
+#
+# The cem binary is built INSIDE this container at run time: the tree-sitter
+# bindings require cgo, so it cannot be cross-compiled without CGO_ENABLED=0
+# (e.g. from a macOS host). gcc + the Go toolchain pinned below make that
+# build reproducible here.
+FROM mcr.microsoft.com/playwright:v1.65.2-noble
+
+# Tools for the build + scripts/test-frontend.sh, plus a pinned Node.js 22
+# (the image ships Node 26, which breaks @web/test-runner's yargs dependency
+# chain with an ESM/CJS error).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates xz-utils curl gcc libc6-dev golang-go \
+    && rm -rf /var/lib/apt/lists/* \
+    && NODE_VER=v22.23.5 \
+    && case "$(dpkg --print-architecture)" in \
+         amd64) NODE_ARCH=x64;   NODE_SHA=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 ;; \
+         arm64) NODE_ARCH=arm64; NODE_SHA=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09 ;; \
+         *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-linux-$NODE_ARCH.tar.xz" -o /tmp/node.tar.xz \
+    && printf '%s  /tmp/node.tar.xz\n' "$NODE_SHA" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm /tmp/node.tar.xz \
+    && node --version
+
+# go.mod requires `go 1.26`; pin the toolchain (bare "go1.26" is a language
+# version, not a downloadable toolchain). Bump alongside go.mod.
+ENV GOTOOLCHAIN=go1.26.0
+
+WORKDIR /work
+
+CMD ["./scripts/test-frontend.sh", "npm test"]
