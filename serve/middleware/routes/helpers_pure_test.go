@@ -18,9 +18,13 @@ package routes
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"bennypowers.dev/cem/health"
+	"bennypowers.dev/cem/internal/platform"
 	M "bennypowers.dev/cem/manifest"
 	"bennypowers.dev/cem/serve/middleware"
 	"github.com/stretchr/testify/assert"
@@ -236,4 +240,140 @@ func TestResolveViaDemoSubresource_EdgeCases(t *testing.T) {
 		result := resolveViaDemoSubresource("/anything", Config{Context: nilCtx})
 		assert.Empty(t, result)
 	})
+}
+
+func TestStripDemoURLPrefix(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		path   string
+		want   string
+	}{
+		{"empty prefix", "", "/elements/x/demo/", "/elements/x/demo/"},
+		{"prefix stripped", "/elements", "/elements/my-element/demo/basic.html", "/my-element/demo/basic.html"},
+		{"unprefixed path passes through", "/elements", "/my-element/demo/basic.html", "/my-element/demo/basic.html"},
+		{"path equals prefix maps to root", "/elements", "/elements", "/"},
+		{"partial-segment prefix not stripped", "/elem", "/elements/my-element/demo/", "/elements/my-element/demo/"},
+		{"substring of segment not stripped", "/elements", "/elements-footer/logo.css", "/elements-footer/logo.css"},
+		{"prefix with nested segments", "/a/b", "/a/b/c/d.css", "/c/d.css"},
+		{"prefix longer than path", "/elements/demo", "/elements", "/elements"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := &mockContext{demoURLPrefix: tt.prefix}
+			got := stripDemoURLPrefix(tt.path, Config{Context: ctx})
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// fakePathResolver resolves each request path to a fixed source path.
+type fakePathResolver struct {
+	mapping map[string]string
+}
+
+func (f fakePathResolver) ResolveTsSource(string) string { return "" }
+
+func (f fakePathResolver) ResolveSourcePath(requestPath, _, _ string) string {
+	return f.mapping[requestPath]
+}
+
+// Inline: exercises the candidate-loop fallback in servePackageStaticAsset,
+// which needs a writable MapFS and a scripted resolver rather than a golden.
+func TestServePackageStaticAsset_FallsBackWhenLiteralCandidateMissing(t *testing.T) {
+	fs := platform.NewMapFS(map[string]string{
+		// Keys include the watch dir prefix because MapFS resolves
+		// absolute paths by stripping only the leading slash.
+		"project/elements/my-element/demo/basic.css": "/* exists */",
+	})
+	ctx := &mockContext{
+		watchDir:      "/project",
+		demoURLPrefix: "/elements",
+		fs:            fs,
+		pathResolver: fakePathResolver{mapping: map[string]string{
+			// Literal candidate resolves to a file that does not exist,
+			// so the stripped alias must be tried before giving up.
+			"/elements/my-element/demo/basic.css": "/missing/my-element/demo/basic.css",
+			"/my-element/demo/basic.css":          "/elements/my-element/demo/basic.css",
+		}},
+	}
+	cfg := Config{Context: ctx}
+
+	// Red test: current code stops at the literal candidate when it resolves,
+	// even though the file cannot be read, so the request is not handled.
+	w := httptest.NewRecorder()
+	assert.True(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/my-element/demo/basic.css", nil), cfg))
+	assert.Equal(t, "/* exists */", w.Body.String())
+}
+
+// partialReadFS wraps a FileSystem, returning partial content alongside an
+// error for a designated path, mimicking os.ReadFile's behavior when a read
+// fails partway through.
+type partialReadFS struct {
+	platform.FileSystem
+	failPath string
+}
+
+func (p partialReadFS) ReadFile(name string) ([]byte, error) {
+	if name == p.failPath {
+		return []byte("partial"), errors.New("read failed midway")
+	}
+	return p.FileSystem.ReadFile(name)
+}
+
+// Inline: error-injecting wrapper per the project testing convention; MapFS
+// cannot produce partial-content-with-error reads.
+func TestServePackageStaticAsset_PartialReadOnFinalCandidate(t *testing.T) {
+	fs := partialReadFS{FileSystem: platform.NewMapFS(nil), failPath: "/project/missing.css"}
+	ctx := &mockContext{
+		watchDir:      "/project",
+		demoURLPrefix: "/elements",
+		fs:            fs,
+		pathResolver: fakePathResolver{mapping: map[string]string{
+			"/elements/missing.css": "/missing.css",
+			"/missing.css":          "/missing.css",
+		}},
+	}
+	cfg := Config{Context: ctx}
+
+	// Red test: a failed final read must not be served, even though
+	// ReadFile returned non-nil partial content.
+	w := httptest.NewRecorder()
+	assert.False(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/missing.css", nil), cfg))
+}
+
+// Inline: exercises the workspace-mode branch of serveDemoRoute with a
+// prefixed request, which needs a workspace context and nav rendering rather
+// than a golden.
+func TestServeDemoRoute_WorkspacePrefixedRequest(t *testing.T) {
+	manifest := `{"schemaVersion":"1.0.0","modules":[{"kind":"javascript-module","path":"src/alpha-element.ts","declarations":[{"kind":"class","customElement":true,"name":"AlphaElement","tagName":"alpha-element","demos":[{"description":"Basic Demo","url":"/elements/alpha-element/demo/basic.html"}]}]}]}`
+	fs := platform.NewMapFS(map[string]string{
+		"project/packages/alpha/demo/basic.html": `<alpha-element>Workspace Demo</alpha-element>`,
+	})
+	entry := &middleware.DemoRouteEntry{
+		LocalRoute:  "/alpha-element/demo/basic.html",
+		TagName:     "alpha-element",
+		FilePath:    "demo/basic.html",
+		PackageName: "alpha",
+		PackagePath: "/project/packages/alpha",
+		Demo:        &M.Demo{Description: "Basic Demo", URL: "/elements/alpha-element/demo/basic.html"},
+	}
+	ctx := &mockContext{
+		watchDir:          "/project",
+		isWorkspace:       true,
+		demoURLPrefix:     "/elements",
+		fs:                fs,
+		demoRoutes:        map[string]*middleware.DemoRouteEntry{"/alpha-element/demo/basic.html": entry},
+		manifestBytes:     []byte(manifest),
+		workspacePackages: []middleware.WorkspacePackage{{Name: "alpha", Path: "/project/packages/alpha", Manifest: []byte(manifest)}},
+	}
+	cfg := Config{Context: ctx, Templates: NewTemplateRegistry(nil)}
+
+	w := httptest.NewRecorder()
+	assert.True(t, serveDemoRoute(w, httptest.NewRequest(http.MethodGet, "/elements/alpha-element/demo/basic.html", nil), cfg))
+	assert.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	assert.Contains(t, body, "<cem-serve")
+	assert.Contains(t, body, "Workspace Demo")
+	assert.Contains(t, body, `aria-expanded="true"`)
 }

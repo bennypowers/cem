@@ -539,6 +539,34 @@ func serveIndexListing(w http.ResponseWriter, r *http.Request, config Config) bo
 	return true
 }
 
+// stripDemoURLPrefix removes the static prefix of the configured urlTemplate
+// (see DemoURLPrefixFromTemplate) from a request path, so it can be matched
+// against routing-table keys — extractLocalRoute strips the same prefix from
+// demo URLs. Like extractLocalRoute, the prefix is only stripped on a
+// path-segment boundary (remainder empty or starting with '/'), so a prefix
+// that is a mere substring of the first segment (e.g. "/elem" vs
+// "/elements/...") is left intact. Returns the original path when the prefix
+// is empty or absent.
+func stripDemoURLPrefix(path string, config Config) string {
+	prefix := config.Context.DemoURLPrefix()
+	if prefix == "" {
+		return path
+	}
+	after, found := strings.CutPrefix(path, prefix)
+	if !found {
+		return path
+	}
+	if after == "" {
+		// Path equals the prefix: map to the root route, mirroring
+		// extractLocalRoute's normalization of prefix-only demo URLs to "/".
+		return "/"
+	}
+	if after[0] != '/' {
+		return path
+	}
+	return after
+}
+
 // serveDemoRoute attempts to serve a demo route. Returns true if handled, false otherwise.
 func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool {
 	// Parse query parameters
@@ -557,17 +585,32 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 	}
 
 	// Normalize requested path (ensure trailing slash for directory-style)
-	normalizedPath := r.URL.Path
-	if normalizedPath != "/" && normalizedPath[len(normalizedPath)-1] != '/' && filepath.Ext(normalizedPath) == "" {
-		normalizedPath += "/"
+	normalize := func(p string) string {
+		if p != "/" && p[len(p)-1] != '/' && filepath.Ext(p) == "" {
+			return p + "/"
+		}
+		return p
 	}
-
-	// Look up route in table
+	// Try the literal path first so a local route that itself starts with
+	// the prefix segment still matches, then fall back to the prefix-stripped
+	// alias for requests carrying the deployment prefix.
+	normalizedPath := normalize(r.URL.Path)
 	entry, found := routes[normalizedPath]
+	if !found {
+		stripped := normalize(stripDemoURLPrefix(r.URL.Path, config))
+		if stripped != normalizedPath {
+			if entry, found = routes[stripped]; found {
+				normalizedPath = stripped
+			}
+		}
+	}
 	if !found {
 		// Not a demo route
 		return false
 	}
+	// Navigation highlights the current demo by comparing currentPath to
+	// routing-table local routes, so it must use the path the lookup matched.
+	navCurrentPath := normalizedPath
 
 	// Debug: log entry details
 	config.Context.Logger().Debug("Demo route entry: localRoute=%s, packagePath='%s', filePath='%s', isWorkspace=%v",
@@ -594,9 +637,9 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 			}
 		}
 		var navErr error
-		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, r.URL.Path, config.Context.DemoURLPrefix())
+		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, navCurrentPath, config.Context.DemoURLPrefix())
 		if navErr != nil {
-			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", r.URL.Path, navErr)
+			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", navCurrentPath, navErr)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return true
 		}
@@ -606,7 +649,7 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 		manifestBytes, err := config.Context.Manifest()
 		if err == nil && len(manifestBytes) > 0 {
 			var navErr error
-			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, packageName, r.URL.Path, config.Context.DemoURLPrefix())
+			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, packageName, navCurrentPath, config.Context.DemoURLPrefix())
 			if navErr != nil {
 				config.Context.Logger().Error("Failed to build navigation: %v", navErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -966,9 +1009,10 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 			}
 		}
 		var navErr error
-		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, r.URL.Path, config.Context.DemoURLPrefix())
+		navCurrentPath := stripDemoURLPrefix(r.URL.Path, config)
+		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, navCurrentPath, config.Context.DemoURLPrefix())
 		if navErr != nil {
-			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", r.URL.Path, navErr)
+			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", navCurrentPath, navErr)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -981,7 +1025,7 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 				pkgName = pkg.Name
 			}
 			var navErr error
-			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, pkgName, r.URL.Path, config.Context.DemoURLPrefix())
+			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, pkgName, stripDemoURLPrefix(r.URL.Path, config), config.Context.DemoURLPrefix())
 			if navErr != nil {
 				config.Context.Logger().Error("Failed to build navigation: %v", navErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -1030,65 +1074,91 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 // Resolves URL paths like /elements/announcement/foo.css to the correct package directory (elements/rh-announcement/).
 // Works in both workspace and single-package mode by using path mappings and routing table.
 func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Config) bool {
-	requestPath := r.URL.Path
-	ext := filepath.Ext(requestPath)
-	var fullPath string
-
-	// Strategy 1: Try PathResolver with URL rewrites
-	resolver := config.Context.PathResolver()
-	if resolver != nil {
-		// For static assets, source ext == request ext
-		resolvedPath := resolver.ResolveSourcePath(requestPath, ext, ext)
-		if resolvedPath != "" {
-			// Convert relative path to absolute path
-			fullPath = filepath.Join(config.Context.WatchDir(), strings.TrimPrefix(resolvedPath, "/"))
-			config.Context.Logger().Debug("servePackageStaticAsset: resolved via URL rewrites: %s -> %s", requestPath, fullPath)
-		}
+	// Resolve the literal request path first so an on-disk path that happens
+	// to start with the urlTemplate prefix is not misrouted; fall back to the
+	// prefix-stripped alias for requests carrying the deployment prefix.
+	candidates := []string{r.URL.Path}
+	if stripped := stripDemoURLPrefix(r.URL.Path, config); stripped != r.URL.Path {
+		candidates = append(candidates, stripped)
 	}
 
-	// Strategy 2: Fall back to routing table resolution
-	if fullPath == "" {
-		fullPath = resolveViaRoutingTable(requestPath, config)
-	}
+	var requestPath, fullPath string
+	var fromRoutingStrategies bool
+	var content []byte
+	var readErr error
+	for _, candidate := range candidates {
+		requestPath = candidate
+		fullPath = ""
+		readErr = nil
+		ext := filepath.Ext(requestPath)
 
-	// Track whether fullPath came from strategy 1/2 so we know whether
-	// a demo-subresource fallback is worth trying on ReadFile failure.
-	fromRoutingStrategies := fullPath != ""
-
-	// Strategy 3: Try demo subresource resolution
-	// When a flat demo file is served at a directory-style URL, relative resource
-	// paths resolve against that virtual directory. This maps them to the actual
-	// file location alongside the demo source file on disk.
-	if fullPath == "" {
-		fullPath = resolveViaDemoSubresource(requestPath, config)
-	}
-
-	if fullPath == "" {
-		return false
-	}
-
-	// Try to read the file
-	content, err := config.Context.FileSystem().ReadFile(fullPath)
-	if err != nil {
-		// Strategy 1/2 resolved a path that doesn't exist on disk —
-		// try demo subresource as fallback (only if we haven't already).
-		if fromRoutingStrategies {
-			if fallbackPath := resolveViaDemoSubresource(requestPath, config); fallbackPath != "" {
-				fullPath = fallbackPath
-				content, err = config.Context.FileSystem().ReadFile(fullPath)
+		// Strategy 1: Try PathResolver with URL rewrites
+		resolver := config.Context.PathResolver()
+		if resolver != nil {
+			// For static assets, source ext == request ext
+			resolvedPath := resolver.ResolveSourcePath(requestPath, ext, ext)
+			if resolvedPath != "" {
+				// Convert relative path to absolute path
+				fullPath = filepath.Join(config.Context.WatchDir(), strings.TrimPrefix(resolvedPath, "/"))
+				config.Context.Logger().Debug("servePackageStaticAsset: resolved via URL rewrites: %s -> %s", requestPath, fullPath)
 			}
 		}
-		if err != nil {
-			config.Context.Logger().Debug("servePackageStaticAsset: file not found: %v", err)
-			return false
+
+		// Strategy 2: Fall back to routing table resolution
+		if fullPath == "" {
+			fullPath = resolveViaRoutingTable(requestPath, config)
 		}
+
+		// Track whether fullPath came from strategy 1/2 so we know whether
+		// a demo-subresource fallback is worth trying on ReadFile failure.
+		fromRoutingStrategies = fullPath != ""
+
+		// Strategy 3: Try demo subresource resolution
+		// When a flat demo file is served at a directory-style URL, relative resource
+		// paths resolve against that virtual directory. This maps them to the actual
+		// file location alongside the demo source file on disk.
+		if fullPath == "" {
+			fullPath = resolveViaDemoSubresource(requestPath, config)
+		}
+
+		if fullPath == "" {
+			continue
+		}
+
+		// A resolved path is not necessarily readable; only stop when the
+		// candidate actually yields content, otherwise the stripped alias
+		// must still get a chance.
+		var err error
+		content, err = config.Context.FileSystem().ReadFile(fullPath)
+		if err != nil {
+			// Strategy 1/2 resolved a path that doesn't exist on disk —
+			// try demo subresource as fallback (only if we haven't already).
+			if fromRoutingStrategies {
+				if fallbackPath := resolveViaDemoSubresource(requestPath, config); fallbackPath != "" {
+					fullPath = fallbackPath
+					content, err = config.Context.FileSystem().ReadFile(fullPath)
+				}
+			}
+			if err != nil {
+				config.Context.Logger().Debug("servePackageStaticAsset: file not found: %v", err)
+				// Record the read error: ReadFile may return non-nil partial
+				// content alongside an error, so the final gate must check
+				// the error rather than the content slice.
+				readErr = err
+				continue
+			}
+		}
+		break
+	}
+
+	if fullPath == "" || readErr != nil {
+		return false
 	}
 
 	config.Context.Logger().Debug("servePackageStaticAsset: successfully serving %s (%d bytes)", fullPath, len(content))
 
 	// Set correct MIME type based on file extension
-	ext = filepath.Ext(fullPath)
-	switch ext {
+	switch ext := filepath.Ext(fullPath); ext {
 	case ".js", ".mjs", ".cjs":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	case ".css":
