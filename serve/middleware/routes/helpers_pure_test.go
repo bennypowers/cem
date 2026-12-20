@@ -18,9 +18,12 @@ package routes
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"bennypowers.dev/cem/health"
+	"bennypowers.dev/cem/internal/platform"
 	M "bennypowers.dev/cem/manifest"
 	"bennypowers.dev/cem/serve/middleware"
 	"github.com/stretchr/testify/assert"
@@ -261,4 +264,43 @@ func TestStripDemoURLPrefix(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// fakePathResolver resolves each request path to a fixed source path.
+type fakePathResolver struct {
+	mapping map[string]string
+}
+
+func (f fakePathResolver) ResolveTsSource(string) string { return "" }
+
+func (f fakePathResolver) ResolveSourcePath(requestPath, _, _ string) string {
+	return f.mapping[requestPath]
+}
+
+// Inline: exercises the candidate-loop fallback in servePackageStaticAsset,
+// which needs a writable MapFS and a scripted resolver rather than a golden.
+func TestServePackageStaticAsset_FallsBackWhenLiteralCandidateMissing(t *testing.T) {
+	fs := platform.NewMapFS(map[string]string{
+		// Keys include the watch dir prefix because MapFS resolves
+		// absolute paths by stripping only the leading slash.
+		"project/elements/my-element/demo/basic.css": "/* exists */",
+	})
+	ctx := &mockContext{
+		watchDir:      "/project",
+		demoURLPrefix: "/elements",
+		fs:            fs,
+		pathResolver: fakePathResolver{mapping: map[string]string{
+			// Literal candidate resolves to a file that does not exist,
+			// so the stripped alias must be tried before giving up.
+			"/elements/my-element/demo/basic.css": "/missing/my-element/demo/basic.css",
+			"/my-element/demo/basic.css":           "/elements/my-element/demo/basic.css",
+		}},
+	}
+	cfg := Config{Context: ctx}
+
+	// Red test: current code stops at the literal candidate when it resolves,
+	// even though the file cannot be read, so the request is not handled.
+	w := httptest.NewRecorder()
+	assert.True(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/my-element/demo/basic.css", nil), cfg))
+	assert.Equal(t, "/* exists */", w.Body.String())
 }

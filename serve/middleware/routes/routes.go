@@ -1084,6 +1084,7 @@ func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Conf
 
 	var requestPath, fullPath string
 	var fromRoutingStrategies bool
+	var content []byte
 	for _, candidate := range candidates {
 		requestPath = candidate
 		fullPath = ""
@@ -1118,30 +1119,34 @@ func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Conf
 			fullPath = resolveViaDemoSubresource(requestPath, config)
 		}
 
-		if fullPath != "" {
-			break
+		if fullPath == "" {
+			continue
 		}
-	}
 
-	if fullPath == "" {
-		return false
-	}
-
-	// Try to read the file
-	content, err := config.Context.FileSystem().ReadFile(fullPath)
-	if err != nil {
-		// Strategy 1/2 resolved a path that doesn't exist on disk —
-		// try demo subresource as fallback (only if we haven't already).
-		if fromRoutingStrategies {
-			if fallbackPath := resolveViaDemoSubresource(requestPath, config); fallbackPath != "" {
-				fullPath = fallbackPath
-				content, err = config.Context.FileSystem().ReadFile(fullPath)
+		// A resolved path is not necessarily readable; only stop when the
+		// candidate actually yields content, otherwise the stripped alias
+		// must still get a chance.
+		var err error
+		content, err = config.Context.FileSystem().ReadFile(fullPath)
+		if err != nil {
+			// Strategy 1/2 resolved a path that doesn't exist on disk —
+			// try demo subresource as fallback (only if we haven't already).
+			if fromRoutingStrategies {
+				if fallbackPath := resolveViaDemoSubresource(requestPath, config); fallbackPath != "" {
+					fullPath = fallbackPath
+					content, err = config.Context.FileSystem().ReadFile(fullPath)
+				}
+			}
+			if err != nil {
+				config.Context.Logger().Debug("servePackageStaticAsset: file not found: %v", err)
+				continue
 			}
 		}
-		if err != nil {
-			config.Context.Logger().Debug("servePackageStaticAsset: file not found: %v", err)
-			return false
-		}
+		break
+	}
+
+	if fullPath == "" || content == nil {
+		return false
 	}
 
 	config.Context.Logger().Debug("servePackageStaticAsset: successfully serving %s (%d bytes)", fullPath, len(content))

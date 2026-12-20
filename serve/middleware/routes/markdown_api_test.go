@@ -39,6 +39,8 @@ type mockContext struct {
 	demoRoutes    map[string]*middleware.DemoRouteEntry
 	isWorkspace   bool
 	demoURLPrefix string
+	pathResolver  middleware.PathResolver
+	fs            platform.FileSystem
 }
 
 func (m *mockContext) WatchDir() string {
@@ -52,12 +54,12 @@ func (m *mockContext) DemoRoutes() map[string]*middleware.DemoRouteEntry { retur
 func (m *mockContext) SourceControlRootURL() string                      { return "" }
 func (m *mockContext) DemoURLPrefix() string                             { return m.demoURLPrefix }
 func (m *mockContext) Logger() logger.Logger                             { return logger.NewDefaultLogger() }
-func (m *mockContext) FileSystem() platform.FileSystem                   { return nil }
+func (m *mockContext) FileSystem() platform.FileSystem                   { return m.fs }
 func (m *mockContext) PackageJSON() (*middleware.PackageJSON, error)     { return nil, nil }
 func (m *mockContext) BroadcastError(title, message, file string) error  { return nil }
 func (m *mockContext) DemoRenderingMode() string                         { return "light" }
 func (m *mockContext) URLRewrites() []config.URLRewrite                  { return nil }
-func (m *mockContext) PathResolver() middleware.PathResolver             { return nil }
+func (m *mockContext) PathResolver() middleware.PathResolver             { return m.pathResolver }
 func (m *mockContext) HealthResult() (*health.HealthResult, error)       { return nil, nil }
 func (m *mockContext) IsStaticBuild() bool                               { return false }
 
