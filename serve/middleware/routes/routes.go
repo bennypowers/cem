@@ -1074,37 +1074,53 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 // Resolves URL paths like /elements/announcement/foo.css to the correct package directory (elements/rh-announcement/).
 // Works in both workspace and single-package mode by using path mappings and routing table.
 func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Config) bool {
-	requestPath := stripDemoURLPrefix(r.URL.Path, config)
-	ext := filepath.Ext(requestPath)
-	var fullPath string
+	// Resolve the literal request path first so an on-disk path that happens
+	// to start with the urlTemplate prefix is not misrouted; fall back to the
+	// prefix-stripped alias for requests carrying the deployment prefix.
+	candidates := []string{r.URL.Path}
+	if stripped := stripDemoURLPrefix(r.URL.Path, config); stripped != r.URL.Path {
+		candidates = append(candidates, stripped)
+	}
 
-	// Strategy 1: Try PathResolver with URL rewrites
-	resolver := config.Context.PathResolver()
-	if resolver != nil {
-		// For static assets, source ext == request ext
-		resolvedPath := resolver.ResolveSourcePath(requestPath, ext, ext)
-		if resolvedPath != "" {
-			// Convert relative path to absolute path
-			fullPath = filepath.Join(config.Context.WatchDir(), strings.TrimPrefix(resolvedPath, "/"))
-			config.Context.Logger().Debug("servePackageStaticAsset: resolved via URL rewrites: %s -> %s", requestPath, fullPath)
+	var requestPath, fullPath string
+	var fromRoutingStrategies bool
+	for _, candidate := range candidates {
+		requestPath = candidate
+		fullPath = ""
+		ext := filepath.Ext(requestPath)
+
+		// Strategy 1: Try PathResolver with URL rewrites
+		resolver := config.Context.PathResolver()
+		if resolver != nil {
+			// For static assets, source ext == request ext
+			resolvedPath := resolver.ResolveSourcePath(requestPath, ext, ext)
+			if resolvedPath != "" {
+				// Convert relative path to absolute path
+				fullPath = filepath.Join(config.Context.WatchDir(), strings.TrimPrefix(resolvedPath, "/"))
+				config.Context.Logger().Debug("servePackageStaticAsset: resolved via URL rewrites: %s -> %s", requestPath, fullPath)
+			}
 		}
-	}
 
-	// Strategy 2: Fall back to routing table resolution
-	if fullPath == "" {
-		fullPath = resolveViaRoutingTable(requestPath, config)
-	}
+		// Strategy 2: Fall back to routing table resolution
+		if fullPath == "" {
+			fullPath = resolveViaRoutingTable(requestPath, config)
+		}
 
-	// Track whether fullPath came from strategy 1/2 so we know whether
-	// a demo-subresource fallback is worth trying on ReadFile failure.
-	fromRoutingStrategies := fullPath != ""
+		// Track whether fullPath came from strategy 1/2 so we know whether
+		// a demo-subresource fallback is worth trying on ReadFile failure.
+		fromRoutingStrategies = fullPath != ""
 
-	// Strategy 3: Try demo subresource resolution
-	// When a flat demo file is served at a directory-style URL, relative resource
-	// paths resolve against that virtual directory. This maps them to the actual
-	// file location alongside the demo source file on disk.
-	if fullPath == "" {
-		fullPath = resolveViaDemoSubresource(requestPath, config)
+		// Strategy 3: Try demo subresource resolution
+		// When a flat demo file is served at a directory-style URL, relative resource
+		// paths resolve against that virtual directory. This maps them to the actual
+		// file location alongside the demo source file on disk.
+		if fullPath == "" {
+			fullPath = resolveViaDemoSubresource(requestPath, config)
+		}
+
+		if fullPath != "" {
+			break
+		}
 	}
 
 	if fullPath == "" {
@@ -1131,8 +1147,7 @@ func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Conf
 	config.Context.Logger().Debug("servePackageStaticAsset: successfully serving %s (%d bytes)", fullPath, len(content))
 
 	// Set correct MIME type based on file extension
-	ext = filepath.Ext(fullPath)
-	switch ext {
+	switch ext := filepath.Ext(fullPath); ext {
 	case ".js", ".mjs", ".cjs":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	case ".css":
