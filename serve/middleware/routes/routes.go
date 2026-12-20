@@ -585,17 +585,32 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 	}
 
 	// Normalize requested path (ensure trailing slash for directory-style)
-	normalizedPath := stripDemoURLPrefix(r.URL.Path, config)
-	if normalizedPath != "/" && normalizedPath[len(normalizedPath)-1] != '/' && filepath.Ext(normalizedPath) == "" {
-		normalizedPath += "/"
+	normalize := func(p string) string {
+		if p != "/" && p[len(p)-1] != '/' && filepath.Ext(p) == "" {
+			return p + "/"
+		}
+		return p
 	}
-
-	// Look up route in table
+	// Try the literal path first so a local route that itself starts with
+	// the prefix segment still matches, then fall back to the prefix-stripped
+	// alias for requests carrying the deployment prefix.
+	normalizedPath := normalize(r.URL.Path)
 	entry, found := routes[normalizedPath]
+	if !found {
+		stripped := normalize(stripDemoURLPrefix(r.URL.Path, config))
+		if stripped != normalizedPath {
+			if entry, found = routes[stripped]; found {
+				normalizedPath = stripped
+			}
+		}
+	}
 	if !found {
 		// Not a demo route
 		return false
 	}
+	// Navigation highlights the current demo by comparing currentPath to
+	// routing-table local routes, so it must use the path the lookup matched.
+	navCurrentPath := normalizedPath
 
 	// Debug: log entry details
 	config.Context.Logger().Debug("Demo route entry: localRoute=%s, packagePath='%s', filePath='%s', isWorkspace=%v",
@@ -622,9 +637,9 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 			}
 		}
 		var navErr error
-		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, r.URL.Path, config.Context.DemoURLPrefix())
+		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, navCurrentPath, config.Context.DemoURLPrefix())
 		if navErr != nil {
-			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", r.URL.Path, navErr)
+			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", navCurrentPath, navErr)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return true
 		}
@@ -634,7 +649,7 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 		manifestBytes, err := config.Context.Manifest()
 		if err == nil && len(manifestBytes) > 0 {
 			var navErr error
-			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, packageName, r.URL.Path, config.Context.DemoURLPrefix())
+			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, packageName, navCurrentPath, config.Context.DemoURLPrefix())
 			if navErr != nil {
 				config.Context.Logger().Error("Failed to build navigation: %v", navErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -994,9 +1009,10 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 			}
 		}
 		var navErr error
-		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, r.URL.Path, config.Context.DemoURLPrefix())
+		navCurrentPath := stripDemoURLPrefix(r.URL.Path, config)
+		navigationHTML, navErr = BuildWorkspaceNavigation(config.Templates, packages, navCurrentPath, config.Context.DemoURLPrefix())
 		if navErr != nil {
-			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", r.URL.Path, navErr)
+			config.Context.Logger().Error("Failed to build workspace navigation for %s: %v", navCurrentPath, navErr)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -1009,7 +1025,7 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 				pkgName = pkg.Name
 			}
 			var navErr error
-			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, pkgName, r.URL.Path, config.Context.DemoURLPrefix())
+			navigationHTML, packageName, navErr = BuildSinglePackageNavigation(config.Templates, manifestBytes, pkgName, stripDemoURLPrefix(r.URL.Path, config), config.Context.DemoURLPrefix())
 			if navErr != nil {
 				config.Context.Logger().Error("Failed to build navigation: %v", navErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
