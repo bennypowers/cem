@@ -18,6 +18,7 @@ package routes
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -293,7 +294,7 @@ func TestServePackageStaticAsset_FallsBackWhenLiteralCandidateMissing(t *testing
 			// Literal candidate resolves to a file that does not exist,
 			// so the stripped alias must be tried before giving up.
 			"/elements/my-element/demo/basic.css": "/missing/my-element/demo/basic.css",
-			"/my-element/demo/basic.css":           "/elements/my-element/demo/basic.css",
+			"/my-element/demo/basic.css":          "/elements/my-element/demo/basic.css",
 		}},
 	}
 	cfg := Config{Context: ctx}
@@ -303,4 +304,40 @@ func TestServePackageStaticAsset_FallsBackWhenLiteralCandidateMissing(t *testing
 	w := httptest.NewRecorder()
 	assert.True(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/my-element/demo/basic.css", nil), cfg))
 	assert.Equal(t, "/* exists */", w.Body.String())
+}
+
+// partialReadFS wraps a FileSystem, returning partial content alongside an
+// error for a designated path, mimicking os.ReadFile's behavior when a read
+// fails partway through.
+type partialReadFS struct {
+	platform.FileSystem
+	failPath string
+}
+
+func (p partialReadFS) ReadFile(name string) ([]byte, error) {
+	if name == p.failPath {
+		return []byte("partial"), errors.New("read failed midway")
+	}
+	return p.FileSystem.ReadFile(name)
+}
+
+// Inline: error-injecting wrapper per the project testing convention; MapFS
+// cannot produce partial-content-with-error reads.
+func TestServePackageStaticAsset_PartialReadOnFinalCandidate(t *testing.T) {
+	fs := partialReadFS{FileSystem: platform.NewMapFS(nil), failPath: "/project/missing.css"}
+	ctx := &mockContext{
+		watchDir:      "/project",
+		demoURLPrefix: "/elements",
+		fs:            fs,
+		pathResolver: fakePathResolver{mapping: map[string]string{
+			"/elements/missing.css": "/missing.css",
+			"/missing.css":          "/missing.css",
+		}},
+	}
+	cfg := Config{Context: ctx}
+
+	// Red test: a failed final read must not be served, even though
+	// ReadFile returned non-nil partial content.
+	w := httptest.NewRecorder()
+	assert.False(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/missing.css", nil), cfg))
 }

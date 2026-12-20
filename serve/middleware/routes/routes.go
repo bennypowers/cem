@@ -1085,9 +1085,11 @@ func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Conf
 	var requestPath, fullPath string
 	var fromRoutingStrategies bool
 	var content []byte
+	var readErr error
 	for _, candidate := range candidates {
 		requestPath = candidate
 		fullPath = ""
+		readErr = nil
 		ext := filepath.Ext(requestPath)
 
 		// Strategy 1: Try PathResolver with URL rewrites
@@ -1139,13 +1141,17 @@ func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Conf
 			}
 			if err != nil {
 				config.Context.Logger().Debug("servePackageStaticAsset: file not found: %v", err)
+				// Record the read error: ReadFile may return non-nil partial
+				// content alongside an error, so the final gate must check
+				// the error rather than the content slice.
+				readErr = err
 				continue
 			}
 		}
 		break
 	}
 
-	if fullPath == "" || content == nil {
+	if fullPath == "" || readErr != nil {
 		return false
 	}
 
