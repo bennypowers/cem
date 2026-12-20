@@ -539,6 +539,22 @@ func serveIndexListing(w http.ResponseWriter, r *http.Request, config Config) bo
 	return true
 }
 
+// stripDemoURLPrefix removes the static prefix of the configured urlTemplate
+// (see DemoURLPrefixFromTemplate) from a request path, so it can be matched
+// against routing-table keys — extractLocalRoute strips the same prefix from
+// demo URLs. Returns the original path when the prefix is empty or absent.
+func stripDemoURLPrefix(path string, config Config) string {
+	prefix := config.Context.DemoURLPrefix()
+	if prefix == "" {
+		return path
+	}
+	after, found := strings.CutPrefix(path, prefix)
+	if !found || after == "" {
+		return path
+	}
+	return after
+}
+
 // serveDemoRoute attempts to serve a demo route. Returns true if handled, false otherwise.
 func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool {
 	// Parse query parameters
@@ -557,7 +573,7 @@ func serveDemoRoute(w http.ResponseWriter, r *http.Request, config Config) bool 
 	}
 
 	// Normalize requested path (ensure trailing slash for directory-style)
-	normalizedPath := r.URL.Path
+	normalizedPath := stripDemoURLPrefix(r.URL.Path, config)
 	if normalizedPath != "/" && normalizedPath[len(normalizedPath)-1] != '/' && filepath.Ext(normalizedPath) == "" {
 		normalizedPath += "/"
 	}
@@ -1030,7 +1046,7 @@ func serve404Page(w http.ResponseWriter, r *http.Request, config Config) {
 // Resolves URL paths like /elements/announcement/foo.css to the correct package directory (elements/rh-announcement/).
 // Works in both workspace and single-package mode by using path mappings and routing table.
 func servePackageStaticAsset(w http.ResponseWriter, r *http.Request, config Config) bool {
-	requestPath := r.URL.Path
+	requestPath := stripDemoURLPrefix(r.URL.Path, config)
 	ext := filepath.Ext(requestPath)
 	var fullPath string
 

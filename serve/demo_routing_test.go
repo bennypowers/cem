@@ -85,3 +85,51 @@ func TestDemoRouting_BasicRoute(t *testing.T) {
 		t.Error("Expected demo content in response")
 	}
 }
+
+// TestDemoRouting_PrefixedURLTemplate verifies that demo URLs carrying the
+// urlTemplate's static prefix route correctly: extractLocalRoute strips the
+// prefix from route keys, so incoming requests must be stripped too.
+func TestDemoRouting_PrefixedURLTemplate(t *testing.T) {
+	mfs := testutil.NewFixtureFS(t, "demo-routing-prefixed", "/test")
+	manifestBytes := testutil.LoadFixtureFile(t, "demo-routing-prefixed/manifest.json")
+
+	server, err := serve.NewServerWithConfig(serve.Config{
+		Port:          0,
+		Reload:        true,
+		FS:            mfs,
+		DemoURLPrefix: "/elements",
+	})
+	if err != nil {
+		t.Fatalf("Failed to create server: %v", err)
+	}
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Errorf("Failed to close server: %v", err)
+		}
+	}()
+
+	if err := server.SetWatchDir("/test"); err != nil {
+		t.Fatalf("Failed to set watch dir: %v", err)
+	}
+
+	if err := server.SetManifest(manifestBytes); err != nil {
+		t.Fatalf("Failed to set manifest: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/elements/my-element/demo/basic.html", nil)
+	w := httptest.NewRecorder()
+
+	server.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("Expected status 200, got %d", w.Code)
+	}
+
+	body := w.Body.String()
+	if !strings.Contains(body, "my-element") {
+		t.Error("Expected demo element in response")
+	}
+	if !strings.Contains(body, "Hello World") {
+		t.Error("Expected demo content in response")
+	}
+}
