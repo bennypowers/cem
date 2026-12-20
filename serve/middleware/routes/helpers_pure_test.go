@@ -341,3 +341,39 @@ func TestServePackageStaticAsset_PartialReadOnFinalCandidate(t *testing.T) {
 	w := httptest.NewRecorder()
 	assert.False(t, servePackageStaticAsset(w, httptest.NewRequest(http.MethodGet, "/elements/missing.css", nil), cfg))
 }
+
+// Inline: exercises the workspace-mode branch of serveDemoRoute with a
+// prefixed request, which needs a workspace context and nav rendering rather
+// than a golden.
+func TestServeDemoRoute_WorkspacePrefixedRequest(t *testing.T) {
+	manifest := `{"schemaVersion":"1.0.0","modules":[{"kind":"javascript-module","path":"src/alpha-element.ts","declarations":[{"kind":"class","customElement":true,"name":"AlphaElement","tagName":"alpha-element","demos":[{"description":"Basic Demo","url":"/elements/alpha-element/demo/basic.html"}]}]}]}`
+	fs := platform.NewMapFS(map[string]string{
+		"project/packages/alpha/demo/basic.html": `<alpha-element>Workspace Demo</alpha-element>`,
+	})
+	entry := &middleware.DemoRouteEntry{
+		LocalRoute:  "/alpha-element/demo/basic.html",
+		TagName:     "alpha-element",
+		FilePath:    "demo/basic.html",
+		PackageName: "alpha",
+		PackagePath: "/project/packages/alpha",
+		Demo:        &M.Demo{Description: "Basic Demo", URL: "/elements/alpha-element/demo/basic.html"},
+	}
+	ctx := &mockContext{
+		watchDir:          "/project",
+		isWorkspace:       true,
+		demoURLPrefix:     "/elements",
+		fs:                fs,
+		demoRoutes:        map[string]*middleware.DemoRouteEntry{"/alpha-element/demo/basic.html": entry},
+		manifestBytes:     []byte(manifest),
+		workspacePackages: []middleware.WorkspacePackage{{Name: "alpha", Path: "/project/packages/alpha", Manifest: []byte(manifest)}},
+	}
+	cfg := Config{Context: ctx, Templates: NewTemplateRegistry(nil)}
+
+	w := httptest.NewRecorder()
+	assert.True(t, serveDemoRoute(w, httptest.NewRequest(http.MethodGet, "/elements/alpha-element/demo/basic.html", nil), cfg))
+	assert.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	assert.Contains(t, body, "<cem-serve")
+	assert.Contains(t, body, "Workspace Demo")
+	assert.Contains(t, body, `aria-expanded="true"`)
+}

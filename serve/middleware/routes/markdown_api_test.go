@@ -41,13 +41,15 @@ type mockContext struct {
 	demoURLPrefix string
 	pathResolver  middleware.PathResolver
 	fs            platform.FileSystem
+
+	workspacePackages []middleware.WorkspacePackage
 }
 
 func (m *mockContext) WatchDir() string {
 	return m.watchDir
 }
 func (m *mockContext) IsWorkspace() bool                                 { return m.isWorkspace }
-func (m *mockContext) WorkspacePackages() []middleware.WorkspacePackage  { return nil }
+func (m *mockContext) WorkspacePackages() []middleware.WorkspacePackage  { return m.workspacePackages }
 func (m *mockContext) Manifest() ([]byte, error)                         { return m.manifestBytes, nil }
 func (m *mockContext) ImportMap() middleware.ImportMap                   { return nil }
 func (m *mockContext) DemoRoutes() map[string]*middleware.DemoRouteEntry { return m.demoRoutes }
