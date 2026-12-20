@@ -138,6 +138,13 @@ func TestDemoRouting_PrefixedURLTemplate(t *testing.T) {
 	if !strings.Contains(body, "<cem-serve") {
 		t.Error("Expected demo chrome wrapper; request was likely served by the static fallback instead of the demo route")
 	}
+	// The navigation must expand the current demo's group: elementHasDemo
+	// compares currentPath to prefix-stripped local routes, so a prefixed
+	// request only expands the group when the nav builder receives the
+	// matched (prefix-stripped) path.
+	if !strings.Contains(body, `aria-expanded="true"`) {
+		t.Error("Expected current demo's nav group to be expanded")
+	}
 
 	// A local route that itself starts with the prefix segment must still
 	// match: the literal path is tried before the prefix-stripped alias.
