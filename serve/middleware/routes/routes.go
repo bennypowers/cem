@@ -542,14 +542,26 @@ func serveIndexListing(w http.ResponseWriter, r *http.Request, config Config) bo
 // stripDemoURLPrefix removes the static prefix of the configured urlTemplate
 // (see DemoURLPrefixFromTemplate) from a request path, so it can be matched
 // against routing-table keys — extractLocalRoute strips the same prefix from
-// demo URLs. Returns the original path when the prefix is empty or absent.
+// demo URLs. Like extractLocalRoute, the prefix is only stripped on a
+// path-segment boundary (remainder empty or starting with '/'), so a prefix
+// that is a mere substring of the first segment (e.g. "/elem" vs
+// "/elements/...") is left intact. Returns the original path when the prefix
+// is empty or absent.
 func stripDemoURLPrefix(path string, config Config) string {
 	prefix := config.Context.DemoURLPrefix()
 	if prefix == "" {
 		return path
 	}
 	after, found := strings.CutPrefix(path, prefix)
-	if !found || after == "" {
+	if !found {
+		return path
+	}
+	if after == "" {
+		// Path equals the prefix: map to the root route, mirroring
+		// extractLocalRoute's normalization of prefix-only demo URLs to "/".
+		return "/"
+	}
+	if after[0] != '/' {
 		return path
 	}
 	return after

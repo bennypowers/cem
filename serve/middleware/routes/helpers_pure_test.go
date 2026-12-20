@@ -237,3 +237,28 @@ func TestResolveViaDemoSubresource_EdgeCases(t *testing.T) {
 		assert.Empty(t, result)
 	})
 }
+
+func TestStripDemoURLPrefix(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		path   string
+		want   string
+	}{
+		{"empty prefix", "", "/elements/x/demo/", "/elements/x/demo/"},
+		{"prefix stripped", "/elements", "/elements/my-element/demo/basic.html", "/my-element/demo/basic.html"},
+		{"unprefixed path passes through", "/elements", "/my-element/demo/basic.html", "/my-element/demo/basic.html"},
+		{"path equals prefix maps to root", "/elements", "/elements", "/"},
+		{"partial-segment prefix not stripped", "/elem", "/elements/my-element/demo/", "/elements/my-element/demo/"},
+		{"substring of segment not stripped", "/elements", "/elements-footer/logo.css", "/elements-footer/logo.css"},
+		{"prefix with nested segments", "/a/b", "/a/b/c/d.css", "/c/d.css"},
+		{"prefix longer than path", "/elements/demo", "/elements", "/elements"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := &mockContext{demoURLPrefix: tt.prefix}
+			got := stripDemoURLPrefix(tt.path, Config{Context: ctx})
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
